@@ -63,7 +63,7 @@ class VehicleState:
             "track_id": self.track_id,
             "class_name": self.class_name,
             "confidence": round(self.confidence, 4),
-            "box_2d": list(self.box_2d),
+            "box_2d": list(self.bbox),
             "lightbar_box_2d": list(self.lightbar_box_2d) if self.lightbar_box_2d else None,
             "lightbar_confidence": round(self.lightbar_confidence, 4) if self.lightbar_confidence else None,
             "is_emergency": self.is_emergency,
