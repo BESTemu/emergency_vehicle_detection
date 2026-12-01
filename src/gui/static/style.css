@@ -1,0 +1,158 @@
+/* Global dashboard appearance */
+* {
+    box-sizing: border-box;
+}
+
+body {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    font-family: Arial, sans-serif;
+    margin: 24px;
+}
+
+/* Dashboard header */
+.dashboard-header {
+    margin-bottom: 24px;
+}
+
+h1 {
+    margin-bottom: 8px;
+    color: #f8fafc;
+}
+
+.dashboard-header p {
+    color: #94a3b8;
+}
+
+h2 {
+    font-size: 18px;
+    margin-top: 0;
+    color: #f8fafc;
+}
+
+/* Pipeline status indicators */
+.status-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    margin-bottom: 20px;
+}
+
+.status-card {
+    background-color: #1e293b;
+    padding: 20px;
+    border-radius: 10px;
+    border: 1px solid #334155;
+}
+
+.status-card h3 {
+    color: #94a3b8;
+    font-size: 14px;
+    margin: 0 0 12px;
+}
+
+.status-card span {
+    font-size: 32px;
+    font-weight: bold;
+}
+
+/* Main two-column layout */
+.dashboard-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 20px;
+}
+
+.dashboard-column {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+/* Dashboard panels */
+.panel {
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 18px;
+    overflow: auto;
+}
+
+/* Video feed */
+#video-stream {
+    display: block;
+    width: 100%;
+    margin-top: 16px;
+    border-radius: 6px;
+}
+
+/* Source selector */
+select {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid #475569;
+    padding: 6px 12px;
+    border-radius: 5px;
+}
+
+/* Vehicle table */
+table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+th, td {
+    padding: 10px 8px;
+    text-align: left;
+    border-bottom: 1px solid #334155;
+}
+
+th {
+    color: #94a3b8;
+}
+
+/* JSON diagnostic output */
+#json-output {
+    background-color: #0f172a;
+    color: #86efac;
+    padding: 14px;
+    border-radius: 6px;
+    max-height: 450px;
+    overflow: auto;
+    font-size: 12px;
+}
+
+/* Signal chart */
+#signal-chart {
+    display: block;
+    width: 100%;
+    background-color: #ffffff;
+    border-radius: 6px;
+}
+
+/* Responsive layout for smaller screens */
+@media (max-width: 1000px) {
+    .dashboard-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 600px) {
+    .status-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Pipeline indicator colors */
+#fps {
+    color: #60a5fa;
+}
+
+.emergency-active {
+    color: #f87171;
+}
+
+.emergency-inactive {
+    color: #4ade80;
+}
