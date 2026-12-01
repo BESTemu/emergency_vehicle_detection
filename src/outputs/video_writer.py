@@ -4,7 +4,7 @@ from typing import Deque, Optional, Tuple
 import cv2
 import numpy as np
 
-from contracts.schemas import FramePacket
+from src.contracts.schemas import FramePacket
 
 
 class AnnotatedVideoWriter:
@@ -94,8 +94,15 @@ class AnnotatedVideoWriter:
         tracked_id: Optional[int] = None
 
         for vehicle in packet.vehicles:
+            has_lightbar = (
+                vehicle.lightbar_box_2d is not None
+                and (vehicle.lightbar_confidence or 0.0) > 0.0
+            )
+            if not vehicle.is_emergency and not has_lightbar:
+                continue
+
             vx1, vy1, vx2, vy2 = map(int, vehicle.box_2d)
-            color = (0, 0, 255) if vehicle.is_emergency else (0, 210, 0)
+            color = (0, 0, 255) if vehicle.is_emergency else (0, 210, 255)
             thickness = 3 if vehicle.is_emergency else 2
 
             cv2.rectangle(canvas, (vx1, vy1), (vx2, vy2), color, thickness)
@@ -118,10 +125,9 @@ class AnnotatedVideoWriter:
                 cv2.LINE_AA,
             )
 
-            if vehicle.lightbar_box_2d is not None:
+            if has_lightbar and vehicle.lightbar_box_2d is not None:
                 lx1, ly1, lx2, ly2 = map(int, vehicle.lightbar_box_2d)
-                lb_color = (0, 255, 255) if vehicle.lightbar_confidence > 0 else (255, 180, 0)
-                cv2.rectangle(canvas, (lx1, ly1), (lx2, ly2), lb_color, 2)
+                cv2.rectangle(canvas, (lx1, ly1), (lx2, ly2), (0, 255, 255), 2)
 
             if vehicle.is_emergency or tracked_id is None:
                 tracked_signal = vehicle.signal_value

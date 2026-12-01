@@ -6,13 +6,18 @@ import json
 import logging
 from pathlib import Path
 import time
-from typing import Iterator, Optional, Sequence
+from typing import Any, Iterator, Optional, Sequence
 
-import gi
+import cv2
+import numpy as np
 
-gi.require_version("Gst", "1.0")
-from gi.repository import Gst  # noqa: E402
-import numpy as np  # noqa: E402
+try:
+    import gi
+
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst  # noqa: E402
+except (ImportError, ValueError):
+    Gst = None  # type: ignore[assignment]
 
 from src.contracts.schemas import FramePacket  # noqa: E402
 from src.pipeline.ingest_timing import IngestTimingTracker, TimingConfig  # noqa: E402
@@ -24,6 +29,8 @@ NS_PER_MS = 1_000_000
 
 def _ensure_gst_initialized() -> None:
     """Inicjalizuje GStreamer dokładnie raz w procesie."""
+    if Gst is None:
+        raise RuntimeError("GStreamer (PyGObject / gi) nie jest dostępny w tym środowisku.")
     if not Gst.is_initialized():
         Gst.init(None)
 
@@ -36,6 +43,8 @@ def _escape_gst_value(value: str) -> str:
 
 def is_vaapi_available() -> bool:
     """Sprawdza, czy kontener ma zarówno plugin `vapostproc`, jak i urządzenie `/dev/dri/renderD*`."""
+    if Gst is None:
+        return False
     _ensure_gst_initialized()
     has_plugin = Gst.ElementFactory.find("vapostproc") is not None
     dri_path = Path("/dev/dri")
@@ -202,25 +211,75 @@ class VideoIngestPipeline:
         elif config_path is not None:
             self.config = load_pipeline_config(config_path)
         else:
-            default_cfg = "configs/pipeline_rtsp.json" if str(source).startswith("rtsp://") else "configs/pipeline_mp4.json"
+            repo_root = Path(__file__).resolve().parents[2]
+            cfg_name = (
+                "pipeline_rtsp.json"
+                if str(source).startswith(("rtsp://", "rtsps://"))
+                else "pipeline_mp4.json"
+            )
+            local_cfg = Path("configs") / cfg_name
+            default_cfg = local_cfg if local_cfg.is_file() else (repo_root / "configs" / cfg_name)
             self.config = load_pipeline_config(default_cfg)
+
+        if str(source).startswith(("rtsp://", "rtsps://")):
+            self.config.source_type = "rtsp"
 
         self.source = source
         self.extra_elements = list(extra_elements) if extra_elements else None
         self.timing_tracker = IngestTimingTracker(self.config.timing)
+        self.source_fps: float = self.config.timing.fallback_fps
 
         self.pipeline_description: str = ""
         self.uses_vaapi: bool = False
 
-        self._pipeline: Optional[Gst.Pipeline] = None
-        self._appsink: Optional[Gst.Element] = None
-        self._bus: Optional[Gst.Bus] = None
+        self._pipeline: Optional[Any] = None
+        self._appsink: Optional[Any] = None
+        self._bus: Optional[Any] = None
+        self._cap: Optional[cv2.VideoCapture] = None
+
+    def _open_opencv_fallback(self) -> None:
+        """Otwiera źródło wideo przez OpenCV (tryb bez Dockera / GStreamera)."""
+        src_str = str(self.source)
+        if self.config.source_type == "mp4" and not src_str.isdigit():
+            source_path = Path(self.source).expanduser().resolve()
+            if not source_path.is_file():
+                raise FileNotFoundError(f"Nie znaleziono pliku wideo: {source_path}")
+            cap_target: int | str = str(source_path)
+        else:
+            cap_target = int(src_str) if src_str.isdigit() else src_str
+
+        cap = cv2.VideoCapture(cap_target)
+        if not cap.isOpened():
+            raise RuntimeError(f"Nie udało się otworzyć źródła wideo przez OpenCV: {self.source}")
+
+        cap_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        if 1.0 <= cap_fps <= 240.0:
+            self.source_fps = cap_fps
+            self.timing_tracker.config.fallback_fps = cap_fps
+
+        self._cap = cap
+        self.uses_vaapi = False
+        self.pipeline_description = f"OpenCV VideoCapture({cap_target})"
+        logger.info("Uruchamianie potoku (OpenCV fallback, FPS=%.2f): %s", self.source_fps, self.pipeline_description)
 
     def open(self) -> None:
-        """Buduje i uruchamia potok GStreamer w stanie PLAYING."""
-        _ensure_gst_initialized()
+        """Buduje i uruchamia potok GStreamer w stanie PLAYING (lub fallback OpenCV bez Dockera)."""
         self.close()
         self.timing_tracker.reset()
+
+        if Gst is None:
+            self._open_opencv_fallback()
+            return
+
+        _ensure_gst_initialized()
+        if self.config.source_type == "mp4" and not str(self.source).isdigit():
+            probe_cap = cv2.VideoCapture(str(Path(self.source).expanduser().resolve()))
+            if probe_cap.isOpened():
+                cap_fps = float(probe_cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                if 1.0 <= cap_fps <= 240.0:
+                    self.source_fps = cap_fps
+                    self.timing_tracker.config.fallback_fps = cap_fps
+            probe_cap.release()
 
         self.pipeline_description, self.uses_vaapi = build_pipeline_string(
             source=self.source,
@@ -240,6 +299,10 @@ class VideoIngestPipeline:
         if ret == Gst.StateChangeReturn.FAILURE:
             err_msg = self._pop_bus_error(bus) or "Nieznany błąd podczas startu potoku."
             pipeline.set_state(Gst.State.NULL)
+            if not self.extra_elements:
+                logger.warning("GStreamer nie wystartował (%s) — przełączam na OpenCV.", err_msg)
+                self._open_opencv_fallback()
+                return
             raise RuntimeError(f"Nie udało się uruchomić potoku GStreamer: {err_msg}")
 
         self._pipeline = pipeline
@@ -247,12 +310,15 @@ class VideoIngestPipeline:
         self._bus = bus
 
     def close(self) -> None:
-        """Bezpiecznie zatrzymuje potok i zwalnia zasoby GStreamera/iGPU."""
-        if self._pipeline is not None:
+        """Bezpiecznie zatrzymuje potok i zwalnia zasoby GStreamera/iGPU lub OpenCV."""
+        if self._pipeline is not None and Gst is not None:
             self._pipeline.set_state(Gst.State.NULL)
         self._pipeline = None
         self._appsink = None
         self._bus = None
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
 
     def __enter__(self) -> "VideoIngestPipeline":
         self.open()
@@ -262,7 +328,7 @@ class VideoIngestPipeline:
         self.close()
 
     @staticmethod
-    def _pop_bus_error(bus: Optional[Gst.Bus]) -> Optional[str]:
+    def _pop_bus_error(bus: Optional[Any]) -> Optional[str]:
         if bus is None:
             return None
         msg = bus.pop_filtered(Gst.MessageType.ERROR)
@@ -299,7 +365,7 @@ class VideoIngestPipeline:
                 return "EOS"
 
     @staticmethod
-    def _sample_to_frame(sample: Gst.Sample) -> tuple[np.ndarray, int, int, int]:
+    def _sample_to_frame(sample: Any) -> tuple[np.ndarray, int, int, int]:
         """Wyciąga (frame_bgr, pts_ns, width, height) z obiektu Gst.Sample."""
         gst_buffer = sample.get_buffer()
         caps = sample.get_caps()
@@ -331,10 +397,53 @@ class VideoIngestPipeline:
 
         return frame, pts_ns, width, height
 
+    def _iter_opencv(self) -> Iterator[FramePacket]:
+        """Iteruje po klatkach z `cv2.VideoCapture` z zachowaniem znaczników czasu PTS."""
+        assert self._cap is not None
+        is_live = self.config.source_type == "rtsp" or str(self.source).isdigit()
+        start_wall = time.perf_counter()
+        frame_idx = 0
+
+        while True:
+            t0 = time.perf_counter()
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                break
+
+            if self.config.pixel_format == "RGB":
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+            pos_msec = float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+            if pos_msec > 0.0 or (frame_idx == 0 and not is_live and pos_msec == 0.0):
+                pts_ns: Optional[int] = int(round(pos_msec * NS_PER_MS))
+            elif is_live:
+                pts_ns = int(round((time.perf_counter() - start_wall) * 1_000_000_000))
+            else:
+                pts_ns = None
+
+            height, width = frame.shape[:2]
+            frame_idx += 1
+            yield self.timing_tracker.build_packet(
+                frame=frame,
+                pts_ns=pts_ns,
+                width=width,
+                height=height,
+            )
+
+            if self.config.sync and not is_live and self.source_fps > 0:
+                elapsed = time.perf_counter() - t0
+                sleep_sec = (1.0 / self.source_fps) - elapsed
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
+
     def __iter__(self) -> Iterator[FramePacket]:
         """Iteruje po kolejnych klatkach i zwraca gotowe obiekty FramePacket."""
-        if self._pipeline is None or self._appsink is None:
+        if self._pipeline is None and self._cap is None:
             self.open()
+
+        if self._cap is not None:
+            yield from self._iter_opencv()
+            return
 
         assert self._appsink is not None
         pull_timeout_ns = self.config.appsink.pull_timeout_ms * NS_PER_MS

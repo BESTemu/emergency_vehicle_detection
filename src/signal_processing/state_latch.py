@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from typing import Dict
-from contracts.schemas import FramePacket
+from src.contracts.schemas import FramePacket
 
 
 @dataclass

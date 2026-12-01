@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import numpy as np
 
-from contracts.schemas import FramePacket
+from src.contracts.schemas import FramePacket
 
 
 class NumpySafeEncoder(json.JSONEncoder):

@@ -10,13 +10,18 @@ Provides:
 """
 
 import asyncio
-import random
-import time
 import os
+import random
+import sys
+import time
 
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import cv2
 
@@ -48,6 +53,12 @@ latest_status = {
 
 # Enable simulated data for independent dashboard testing
 MOCK_MODE = os.getenv("MOCK_MODE", "true").lower() == "true"
+
+
+def enable_pipeline_mode() -> None:
+    """Switch the dashboard server from mock mode to live pipeline mode."""
+    global MOCK_MODE
+    MOCK_MODE = False
 
 # Store the latest processed frame together with its metadata
 latest_snapshot = None
@@ -262,7 +273,7 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.send_json(data)
 
             # Wait before sending the next update
-            await asyncio.sleep(1)
+            await asyncio.sleep(1.0 if MOCK_MODE else 0.05)
 
     except WebSocketDisconnect:
         print("WebSocket client disconnected.")
@@ -279,15 +290,21 @@ def draw_detections(frame, vehicles):
     frame = frame.copy()
 
     for vehicle in vehicles:
+        has_lightbar = (
+            vehicle.get("lightbar_box_2d") is not None
+            and (vehicle.get("lightbar_confidence") or 0.0) > 0.0
+        )
+        if not vehicle["is_emergency"] and not has_lightbar:
+            continue
 
         # Unpack vehicle bounding box coordinates
-        x1, y1, x2, y2 = vehicle["box_2d"]
+        x1, y1, x2, y2 = map(int, vehicle["box_2d"])
 
-        # Red for emergency vehicles, green for regular vehicles
+        # Red for emergency vehicles, yellow-cyan for detected lightbar before confirmation
         color = (
             (0, 0, 255)
             if vehicle["is_emergency"]
-            else (0, 255, 0)
+            else (0, 210, 255)
         )
 
         # Draw vehicle bounding box
@@ -316,10 +333,10 @@ def draw_detections(frame, vehicles):
             2
         )
 
-        # Draw the lightbar bounding box if available
-        if vehicle["lightbar_box_2d"] is not None:
+        # Draw the lightbar bounding box if RF-DETR actually detected one
+        if has_lightbar or (vehicle["is_emergency"] and vehicle.get("lightbar_box_2d") is not None and "lightbar_confidence" not in vehicle):
 
-            lx1, ly1, lx2, ly2 = vehicle["lightbar_box_2d"]
+            lx1, ly1, lx2, ly2 = map(int, vehicle["lightbar_box_2d"])
 
             cv2.rectangle(
                 frame,

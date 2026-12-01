@@ -39,7 +39,7 @@ class VehicleState:
     '''
 
     #Yolo26
-    bbox: BBox2D
+    box_2d: BBox2D
     confidence: float
     class_id: int
     class_name: str
@@ -55,6 +55,13 @@ class VehicleState:
     signal_value: float = 0.0
     dominant_freq_hz: float = 0.0
     is_emergency: bool = False
+    peak_luminance: float = 0.0
+    lr_asymmetry: float = 0.0
+    temporal_flicker: float = 0.0
+
+    @property
+    def bbox(self) -> BBox2D:
+        return self.box_2d
 
     def to_export_dict(self) -> dict:
         """Vehicle format compatible with task assumptions"""
@@ -63,9 +70,13 @@ class VehicleState:
             "track_id": self.track_id,
             "class_name": self.class_name,
             "confidence": round(self.confidence, 4),
-            "box_2d": list(self.bbox),
+            "box_2d": list(self.box_2d),
             "lightbar_box_2d": list(self.lightbar_box_2d) if self.lightbar_box_2d else None,
-            "lightbar_confidence": round(self.lightbar_confidence, 4) if self.lightbar_confidence else None,
+            "lightbar_confidence": (
+                round(self.lightbar_confidence, 4)
+                if self.lightbar_confidence is not None
+                else None
+            ),
             "is_emergency": self.is_emergency,
             "signal_value": round(self.signal_value, 2),
         }

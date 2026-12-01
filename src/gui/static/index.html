@@ -87,6 +87,7 @@
     <script>
         // Store signal history separately for each tracked vehicle
         const signalHistory = new Map();
+        let currentMode = "mock";
 
         // Maximum number of stored samples per vehicle
         const MAX_SAMPLES = 150;
@@ -107,10 +108,18 @@
             ctx.clearRect(0, 0, width, height);
             const colors = ["blue", "red", "green", "orange"];
 
+            let peakVal = currentMode === "pipeline" ? 255.0 : 1.0;
+            for (const history of signalHistory.values()) {
+                for (const v of history) {
+                    if (v > 1.0) peakVal = 255.0;
+                }
+            }
+
             // Draw horizontal grid lines and Y-axis labels
             ctx.font = "12px Arial";
-            for (let value = 0; value <= 1; value += 0.25) {
-                const y = padding + (1 - value) * chartHeight;
+            for (let step = 0; step <= 4; step++) {
+                const frac = step / 4;
+                const y = padding + (1 - frac) * chartHeight;
                 ctx.strokeStyle = "#dddddd";
                 ctx.lineWidth = 1;
                 ctx.beginPath();
@@ -118,7 +127,12 @@
                 ctx.lineTo(width - padding, y);
                 ctx.stroke();
                 ctx.fillStyle = "black";
-                ctx.fillText(value.toFixed(2), 5, y + 4);
+                const labelVal = frac * peakVal;
+                ctx.fillText(
+                    peakVal > 1.0 ? Math.round(labelVal).toString() : labelVal.toFixed(2),
+                    5,
+                    y + 4
+                );
             }
 
             // Draw the chart axes
@@ -156,7 +170,8 @@
 
                 for (let i = 0; i < history.length; i++) {
                     const x = padding + (i / (maxLength - 1)) * chartWidth;
-                    const y = padding + (1 - history[i]) * chartHeight;
+                    const normVal = Math.max(0, Math.min(1, history[i] / peakVal));
+                    const y = padding + (1 - normVal) * chartHeight;
                     if (i === 0) {
                         ctx.moveTo(x, y);
                     } else {
@@ -233,6 +248,7 @@
         socket.onmessage = function (event) {
             // Parse the incoming JSON message
             const data = JSON.parse(event.data);
+            currentMode = data.mode ?? currentMode;
 
             // Update pipeline FPS
             document.getElementById("fps").textContent = data.fps;

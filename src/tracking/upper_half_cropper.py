@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 import numpy as np
 
-from contracts.schemas import BBox2D, FramePacket
+from src.contracts.schemas import BBox2D, FramePacket
 
 
 @dataclass
@@ -47,13 +47,13 @@ class UpperHalfCropper:
         return (crop_x1, crop_y1, crop_x2, crop_y2)
 
     def _compute_fallback_box(self, box: BBox2D, frame_w: int, frame_h: int) -> BBox2D:
-        """Computes fallback roof ROI (top 25-30% + margin) for HSV/FFT signal extraction."""
+        """Computes fallback roof ROI (top 25-30% of the roof, no margin above -> no sky) for HSV/FFT signal extraction."""
         x1, y1, x2, y2 = box
         veh_h = max(1, y2 - y1)
 
         fb_x1 = max(0, int(x1))
         fb_x2 = min(frame_w, int(x2))
-        fb_y1 = max(0, int(round(y1 - self.top_margin_ratio * veh_h)))
+        fb_y1 = max(0, int(y1))
         fb_y2 = min(frame_h, int(round(y1 + self.fallback_roof_ratio * veh_h)))
 
         return (fb_x1, fb_y1, fb_x2, fb_y2)

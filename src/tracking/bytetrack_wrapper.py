@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 from typing import List
 import numpy as np
+from ultralytics.engine.results import Boxes
 from ultralytics.trackers.byte_tracker import BYTETracker
 
-from contracts.schemas import FramePacket, VehicleState
+from src.contracts.schemas import FramePacket, VehicleState
 
 class ByteTrackWrapper:
     """
@@ -21,9 +22,9 @@ class ByteTrackWrapper:
 
     def __init__(self, 
                 track_buffer_sec: float = 0.75, 
-                track_high_thresh: float = 0.5, 
+                track_high_thresh: float = 0.25, 
                 track_low_thresh: float = 0.1,
-                new_track_thresh: float = 0.6,
+                new_track_thresh: float = 0.30,
                 match_thresh: float = 0.80,
                 default_fps: float = 30.0
                 ) -> None:
@@ -39,7 +40,7 @@ class ByteTrackWrapper:
             track_buffer=max(1, int(round(self.track_buffer_sec * self.current_fps))),
             fuse_score=True,
         )
-        self.tracker = BYTETracker(self.args, frame_rate=int(round(self.current_fps)))
+        self.tracker = BYTETracker(self.args)
 
     def _sync_fps(self, fps: float) -> None:
         """
@@ -59,20 +60,21 @@ class ByteTrackWrapper:
         """
         self._sync_fps(packet.fps)
 
+        orig_shape = (packet.height, packet.width)
+
         if not packet.vehicles:
-            empty_dets = SimpleNamespace(
-                conf=np.empty((0,), dtype=np.float32),
-                xyxy=np.empty((0, 4), dtype=np.float32),
-                cls=np.empty((0,), dtype=np.float32),
-            )
+            empty_dets = Boxes(np.zeros((0, 6), dtype=np.float32), orig_shape=orig_shape)
             self.tracker.update(empty_dets, img=packet.frame)
             return packet
 
-        xyxy = np.array([v.box_2d for v in packet.vehicles], dtype=np.float32)
-        conf = np.array([v.confidence for v in packet.vehicles], dtype=np.float32)
-        cls = np.array([v.class_id for v in packet.vehicles], dtype=np.float32)
-
-        detections = SimpleNamespace(xyxy = xyxy, conf = conf, cls = cls)
+        raw_dets = np.array(
+            [
+                [v.box_2d[0], v.box_2d[1], v.box_2d[2], v.box_2d[3], v.confidence, v.class_id]
+                for v in packet.vehicles
+            ],
+            dtype=np.float32,
+        )
+        detections = Boxes(raw_dets, orig_shape=orig_shape)
         tracks = self.tracker.update(detections, img=packet.frame)
 
         tracked_vehicles: list[VehicleState] = []
