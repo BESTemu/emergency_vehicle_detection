@@ -1,1 +1,16 @@
-{}
+{
+  "source_type": "mp4",
+  "decoder": "auto",
+  "pixel_format": "BGR",
+  "sync": false,
+  "appsink": {
+    "max_buffers": 4,
+    "drop": false,
+    "pull_timeout_ms": 100,
+    "stall_timeout_sec": 10.0
+  },
+  "timing": {
+    "fallback_fps": 30.0,
+    "fps_smoothing_window": 15
+  }
+}

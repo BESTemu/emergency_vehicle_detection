@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: emergency_edge_container
+    environment:
+      - PYTHONPATH=/workspace
     devices:
       - /dev/dri:/dev/dri
     group_add:
