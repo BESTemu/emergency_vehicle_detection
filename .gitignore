@@ -1,0 +1,13 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Model weights
+*.pt
+
+# Local test data
+data/
+
+# Generated outputs
+runs/
