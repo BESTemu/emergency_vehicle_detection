@@ -3,3 +3,5 @@
 *_openvino_model/
 runs/
 data/raw/
+data/upper_half_coco/
+data/debug_preview/
