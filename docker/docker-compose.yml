@@ -7,7 +7,7 @@ services:
     devices:
       - /dev/dri:/dev/dri
     group_add:
-      - "109"
+      - "990"
       - "44"
     volumes:
       - ../src:/workspace/src
