@@ -7,7 +7,10 @@ RUN pip install --no-cache-dir \
     ultralytics \
     rfdetr \
     scipy \
+    pyyaml \
     fastapi \
-    uvicorn
+    uvicorn[standard]
+
+ENV PYTHONPATH=/workspace
 
 WORKDIR /workspace
