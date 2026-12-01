@@ -1,0 +1,22 @@
+services:
+  edge-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: emergency_edge_container
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "990"
+      - "44"
+    volumes:
+      - ../src:/workspace/src
+      - ../configs:/workspace/configs
+      - ../models:/workspace/models
+      - ../data:/workspace/data
+      - ../outputs:/workspace/outputs
+      - ../scripts:/workspace/scripts
+    ports:
+      - "8000:8000"
+    tty: true
+    stdin_open: true
