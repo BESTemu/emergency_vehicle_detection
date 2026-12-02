@@ -8,6 +8,7 @@ services:
       - PYTHONPATH=/workspace:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
     devices:
       - /dev/dri:/dev/dri
+      - /dev/accel:/dev/accel
     group_add:
       - "${RENDER_GID:-990}"
       - "${VIDEO_GID:-44}"

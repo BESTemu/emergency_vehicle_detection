@@ -14,8 +14,9 @@ _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
 
 
-def resolve_device() -> str:
-    return "GPU" if "GPU" in set(ov.Core().available_devices) else "CPU"
+def resolve_device(preferred: tuple[str, ...] = ("GPU", "CPU")) -> str:
+    avail = set(ov.Core().available_devices)
+    return next((d for d in preferred if d in avail), "CPU")
 
 
 def upper_crop_box(box: BBox2D, fw: int, fh: int) -> BBox2D:

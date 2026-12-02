@@ -80,8 +80,15 @@ class DLStreamerPipeline:
         self.min_w, self.min_h = 18, 15
         self.nms_iou = float(cfg.get("nms_iou", 0.60))
 
-        self.device = resolve_device()
-        self.engine = EmergencyAnalyticsEngine(device=self.device)
+        self.yolo_device = resolve_device(("NPU", "GPU", "CPU"))
+        self.rfdetr_device = resolve_device(("GPU", "CPU"))
+        self.device = (
+            self.yolo_device
+            if self.yolo_device == self.rfdetr_device
+            else f"YOLO:{self.yolo_device} / RF-DETR:{self.rfdetr_device}"
+        )
+        self.engine = EmergencyAnalyticsEngine(device=self.rfdetr_device)
+
         self._gst: Optional[Gst.Pipeline] = None
         self._stop = Event()
 
@@ -97,11 +104,11 @@ class DLStreamerPipeline:
 
     def _build_gst_str(self) -> str:
         _init_gst()
-        use_va = self.device == "GPU" and bool(Gst.ElementFactory.find("vapostproc")) and any(Path("/dev/dri").glob("renderD*"))
+        use_va = self.yolo_device == "GPU" and bool(Gst.ElementFactory.find("vapostproc")) and any(Path("/dev/dri").glob("renderD*"))
         src = f'filesrc location="{self.source}" ! decodebin3 ! queue max-size-buffers=4'
         pre = "vapostproc ! video/x-raw(memory:VAMemory)" if use_va else "videoconvert"
         detect = (
-            f'gvadetect model="{self.yolo_model}" model-proc="{self.model_proc}" device={self.device} '
+            f'gvadetect model="{self.yolo_model}" model-proc="{self.model_proc}" device={self.yolo_device} '
             f'threshold={self.yolo_th:.2f} inference-interval=1 batch-size=1 nireq=2'
             + ("" if use_va else " pre-process-backend=opencv")
         )
