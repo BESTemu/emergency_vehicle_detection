@@ -1,0 +1,20 @@
+detection:
+  yolo_model: "models/yolo26_ir/yolo26n.xml"
+  model_proc: "configs/yolo26_vehicles_proc.json"
+  yolo_threshold: 0.22
+  nms_iou: 0.60
+
+rfdetr:
+  model_xml: "models/rfdetr_ir/rfdetr_small.xml"
+  conf_threshold: 0.36
+  immediate_confirm: 0.58
+  min_vehicle_w: 42
+  min_vehicle_h: 32
+  refresh_frames: 10
+  max_misses: 5
+
+strobe:
+  window_sec: 1.2
+  confirm_frames: 2
+  hold_sec: 1.8
+  coast_frames: 5
