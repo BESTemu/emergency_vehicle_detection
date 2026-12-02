@@ -12,4 +12,4 @@ ENV PYTHONUNBUFFERED=1
 WORKDIR /workspace
 EXPOSE 8000
 
-CMD ["python3", "-m", "src.main"]
+CMD ["python3", "main.py"]

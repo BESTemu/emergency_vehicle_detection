@@ -18,6 +18,8 @@ services:
       - ../data:/workspace/data
       - ../outputs:/workspace/outputs
       - ../scripts:/workspace/scripts
+      - ../main.py:/workspace/main.py
+      - ../src:/workspace/src
     ports:
       - "8000:8000"
     restart: unless-stopped
