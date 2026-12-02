@@ -1,483 +1,302 @@
-"""
-Backend server for the emergency vehicle detection dashboard.
-
-Provides:
-    - Dashboard HTML and static assets
-    - MJPEG video streaming from MP4 or RTSP
-    - WebSocket pipeline status updates
-    - Vehicle and lightbar bounding box visualization
-    - Shared simulated pipeline state for development
-"""
+from __future__ import annotations
 
 import asyncio
-import os
-import random
-import sys
-import time
-
-from collections import deque
 from contextlib import asynccontextmanager, suppress
+import logging
 from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
+import shutil
+from threading import Lock, Thread
+from typing import Any, Dict, Optional
 import cv2
-
-from fastapi import (
-    FastAPI,
-    WebSocket,
-    WebSocketDisconnect,
-    HTTPException
-)
-
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.contracts.schemas import FramePacket
-from threading import Lock
+from src.outputs.json_exporter import JsonExporter
+from src.outputs.video_writer import AnnotatedVideoWriter, draw_frame_overlay
 
-
-# ---------------------------------------------------------
-# Shared pipeline state
-# ---------------------------------------------------------
-
-latest_status = {
-    "frame_id": 0,
-    "timestamp_ms": 0.0,
-    "fps": 0.0,
-    "emergency_active": False,
-    "vehicles": []
-}
-
-# Enable simulated data for independent dashboard testing
-MOCK_MODE = os.getenv("MOCK_MODE", "true").lower() == "true"
-
-
-def enable_pipeline_mode() -> None:
-    """Switch the dashboard server from mock mode to live pipeline mode."""
-    global MOCK_MODE
-    MOCK_MODE = False
-
-# Store the latest processed frame together with its metadata
-latest_snapshot = None
-
-# Protect access to the shared snapshot
-snapshot_lock = Lock()
-processed_frames = 0
-publication_times = deque()
-
-# Override these paths through environment variables when running elsewhere.
-MP4_SOURCE = os.getenv("MP4_SOURCE", "C:/test.mp4" if os.name == "nt" else "data/test.mp4")
-RTSP_SOURCE = os.getenv("RTSP_SOURCE", "rtsp://127.0.0.1:8554/live")
-
-def publish_frame(packet: FramePacket) -> None:
-    """Publish a processed frame and its metadata to the dashboard."""
-
-    global latest_snapshot, processed_frames
-
-    # Convert the packet into dashboard-compatible metadata
-    payload = packet.to_json_payload()
-
-    # Copy the image to protect it from further pipeline modifications
-    frame = packet.frame.copy() if packet.frame is not None else None
-
-    # Publish the image and metadata together
-    with snapshot_lock:
-        now = time.monotonic()
-        processed_frames += 1
-        publication_times.append(now)
-        while publication_times and publication_times[0] <= now - 1.0:
-            publication_times.popleft()
-        latest_snapshot = (frame, payload)
-
-
-def get_latest_snapshot():
-    """Return the latest published frame and its metadata."""
-
-    with snapshot_lock:
-        return latest_snapshot
-
-
-def get_current_status():
-    """Return metadata from the currently selected mode."""
-
-    if MOCK_MODE:
-        status = latest_status.copy()
-        status.update(mode="mock", processed_frames=None, processing_fps=None)
-    else:
-        # Read metadata and counters under the same lock.
-        with snapshot_lock:
-            now = time.monotonic()
-            while publication_times and publication_times[0] <= now - 1.0:
-                publication_times.popleft()
-            status = (latest_snapshot[1] if latest_snapshot is not None else {
-                "frame_id": 0,
-                "timestamp_ms": 0.0,
-                "fps": 0.0,
-                "emergency_active": False,
-                "vehicles": []
-            }).copy()
-            status.update(mode="pipeline", processed_frames=processed_frames,
-                          processing_fps=len(publication_times))
-
-    status["emergency_vehicle_count"] = sum(
-        bool(vehicle["is_emergency"]) for vehicle in status["vehicles"]
-    )
-    return status
-
-
-def generate_mock_status() -> dict:
-    """Generate simulated pipeline data for dashboard development."""
-
-    fps = round(random.uniform(25, 30), 2)
-
-    # Simulate a variable number of detected vehicles
-    vehicle_count = random.randint(0, 3)
-
-    vehicles = []
-
-    for i in range(vehicle_count):
-
-        emergency = random.choice([True, False])
-
-        # Simulated vehicle bounding box
-        x1 = 100 + i * 300
-        y1 = 200
-        x2 = 300 + i * 300
-        y2 = 400
-
-        vehicle = {
-            "track_id": i + 1,
-            "class_name": random.choice(["car", "truck", "bus"]),
-            "confidence": round(random.uniform(0.8, 0.99), 2),
-
-            "box_2d": [x1, y1, x2, y2],
-
-            # Simulate a lightbar detection on emergency vehicles
-            "lightbar_box_2d": (
-                [x1 + 50, y1, x1 + 120, y1 + 15]
-                if emergency else None
-            ),
-
-            "signal_value": round(random.uniform(0, 1), 2),
-            "is_emergency": emergency
-        }
-
-        vehicles.append(vehicle)
-
-    return {
-        "frame_id": latest_status["frame_id"] + 1,
-        "timestamp_ms": round(time.monotonic() * 1000, 2),
-        "fps": fps,
-
-        # Activate the global alarm if any vehicle is an emergency vehicle
-        "emergency_active": any(
-            v["is_emergency"] for v in vehicles
-        ),
-
-        "vehicles": vehicles
-    }
-
-
-async def update_mock_status() -> None:
-    """Continuously update the shared simulated pipeline state."""
-
-    global latest_status
-
-    while True:
-
-        # Replace the previous state with a new snapshot
-        latest_status = generate_mock_status()
-
-        # Generate new simulated data every second
-        await asyncio.sleep(1)
-
-
-# ---------------------------------------------------------
-# Application lifecycle
-# ---------------------------------------------------------
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage the dashboard application lifecycle."""
-
-    task = None
-
-    # Start simulated data generation only in mock mode
-    if MOCK_MODE:
-        print("Dashboard running in MOCK mode.")
-        task = asyncio.create_task(update_mock_status())
-    else:
-        print("Dashboard running in PIPELINE mode.")
-
-    try:
-        yield
-
-    finally:
-        # Stop the simulation task if it was started
-        if task is not None:
-            task.cancel()
-
-            with suppress(asyncio.CancelledError):
-                await task
-
-
-app = FastAPI(lifespan=lifespan)
-
-
-# ---------------------------------------------------------
-# Static frontend assets
-# ---------------------------------------------------------
-
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[2]
+UPLOADS_DIR, OUTPUTS_DIR = ROOT / "data" / "uploads", ROOT / "outputs"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app.mount(
-    "/static",
-    StaticFiles(directory=STATIC_DIR),
-    name="static"
-)
+
+def _latest_upload() -> Optional[Path]:
+    if not UPLOADS_DIR.exists():
+        return None
+    vids = [p for ext in ("*.mp4", "*.mkv", "*.avi", "*.mov") for p in UPLOADS_DIR.glob(ext)]
+    return max(vids, key=lambda p: p.stat().st_mtime) if vids else None
+
+
+class _Controller:
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.pipe = None
+        self.thread: Optional[Thread] = None
+        self.running = False
+        self.current_file: Optional[Path] = _latest_upload()
+        self.device = "CPU"
+        self.error: Optional[str] = None
+        self.out_json: Optional[Path] = None
+        self.out_video: Optional[Path] = None
+
+        self.latest_bgr = None
+        self.frame_id = 0
+        self.total_frames = 0
+        self.em_frames = 0
+        self.fps_sum = 0.0
+        self.fps_cnt = 0
+        self.ttal_ms: Optional[float] = None
+        self.latest_state: Dict[str, Any] = self._empty_state()
+
+    def _empty_state(self) -> Dict[str, Any]:
+        return {
+            "running": self.running,
+            "filename": self.current_file.name if self.current_file else "",
+            "device": self.device,
+            "error": self.error,
+            "frame_id": 0,
+            "timestamp_ms": 0.0,
+            "fps": 0.0,
+            "avg_fps": 0.0,
+            "total_frames": 0,
+            "emergency_frames": 0,
+            "ttal_ms": None,
+            "emergency_active": False,
+            "active_vehicles": [],
+            "spec_output": {"emergency_active": False, "vehicles": []},
+            "has_json": bool(self.out_json and self.out_json.is_file()),
+            "has_video": bool(self.out_video and self.out_video.is_file()),
+        }
+
+    def set_uploaded_file(self, path: Path) -> None:
+        with self.lock:
+            self.current_file = path
+            self.latest_state["filename"] = path.name
+
+    def publish(self, pkt: FramePacket, annotated=None) -> None:
+        img = annotated if annotated is not None else (draw_frame_overlay(pkt.frame, pkt) if pkt.frame is not None else None)
+        spec = pkt.to_spec_dict()
+        active_rows = [
+            {
+                "track_id": v.track_id,
+                "confidence": round(float(v.confidence), 3),
+                "box_2d": list(v.box_2d),
+                "lightbar_box_2d": list(v.lightbar_box_2d) if v.lightbar_box_2d else None,
+            }
+            for v in pkt.vehicles
+            if v.is_emergency
+        ]
+        with self.lock:
+            self.total_frames += 1
+            if pkt.fps > 0:
+                self.fps_sum += pkt.fps
+                self.fps_cnt += 1
+            if spec["emergency_active"]:
+                self.em_frames += 1
+                if self.ttal_ms is None and pkt.ttal_ms is not None:
+                    self.ttal_ms = round(float(pkt.ttal_ms), 1)
+            self.frame_id = pkt.frame_id
+            if img is not None:
+                self.latest_bgr = img
+            self.latest_state = {
+                "running": self.running,
+                "filename": self.current_file.name if self.current_file else "",
+                "device": pkt.device,
+                "error": self.error,
+                "frame_id": pkt.frame_id,
+                "timestamp_ms": round(float(pkt.timestamp_ms), 1),
+                "fps": round(float(pkt.fps), 1),
+                "avg_fps": round(self.fps_sum / self.fps_cnt, 1) if self.fps_cnt else 0.0,
+                "total_frames": self.total_frames,
+                "emergency_frames": self.em_frames,
+                "ttal_ms": self.ttal_ms,
+                "emergency_active": spec["emergency_active"],
+                "active_vehicles": active_rows,
+                "spec_output": spec,
+                "has_json": bool(self.out_json and self.out_json.is_file()),
+                "has_video": bool(self.out_video and self.out_video.is_file()),
+            }
+
+    def start(self) -> None:
+        self.stop()
+        if not self.current_file or not self.current_file.is_file():
+            raise FileNotFoundError("Upload a video file first.")
+        src = str(self.current_file)
+
+        from src.pipeline.builder import DLStreamerPipeline
+
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        stem = self.current_file.stem
+        out_json, out_video = OUTPUTS_DIR / f"{stem}_results.json", OUTPUTS_DIR / f"{stem}_annotated.mp4"
+        exporter = JsonExporter(out_json, source_name=src)
+        writer = AnnotatedVideoWriter(out_video, fps=30.0)
+
+        def _on_pkt(pkt: FramePacket) -> None:
+            ann = writer.write_frame(pkt)
+            exporter.add_frame(pkt)
+            self.publish(pkt, ann)
+
+        pipe = DLStreamerPipeline(src, on_packet=_on_pkt)
+
+        def _run() -> None:
+            try:
+                pipe.run()
+            except Exception as exc:
+                logger.exception("Pipeline failed")
+                with self.lock:
+                    self.error = str(exc)
+            finally:
+                writer.close()
+                exporter.save()
+                with self.lock:
+                    self.running = False
+                    self.out_json = out_json if out_json.is_file() else None
+                    self.out_video = out_video if out_video.is_file() else None
+                    self.latest_state["running"] = False
+                    self.latest_state["error"] = self.error
+                    self.latest_state["has_json"] = bool(self.out_json)
+                    self.latest_state["has_video"] = bool(self.out_video)
+
+        with self.lock:
+            self.pipe, self.running, self.device, self.error = pipe, True, pipe.device, None
+            self.latest_bgr, self.total_frames, self.em_frames, self.fps_sum, self.fps_cnt, self.ttal_ms = None, 0, 0, 0.0, 0, None
+            self.out_json, self.out_video = None, None
+            self.latest_state = self._empty_state()
+            self.thread = Thread(target=_run, daemon=True)
+            self.thread.start()
+
+    def stop(self) -> None:
+        with self.lock:
+            pipe, th = self.pipe, self.thread
+        if pipe:
+            pipe.stop()
+        if th and th.is_alive():
+            th.join(timeout=5.0)
+        with self.lock:
+            self.pipe, self.thread, self.running = None, None, False
+            self.latest_state["running"] = False
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            return dict(self.latest_state)
+
+
+ctrl = _Controller()
+
+
+def _encode_jpg(bgr) -> Optional[bytes]:
+    h, w = bgr.shape[:2]
+    view = cv2.resize(bgr, (1280, int(round(h * 1280.0 / w))), interpolation=cv2.INTER_AREA) if w > 1280 else bgr
+    ok, buf = cv2.imencode(".jpg", view, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+    return buf.tobytes() if ok else None
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        yield
+    finally:
+        ctrl.stop()
+
+
+app = FastAPI(title="Emergency Vehicle Detector", lifespan=_lifespan)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
 def root() -> FileResponse:
-    """Serve the dashboard HTML page."""
-
     return FileResponse(STATIC_DIR / "index.html")
 
 
-@app.get("/status")
-def get_status():
-    return get_current_status()
+@app.post("/api/start")
+def api_start() -> JSONResponse:
+    try:
+        ctrl.start()
+        return JSONResponse({"ok": True})
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
 
 
-# ---------------------------------------------------------
-# WebSocket communication
-# ---------------------------------------------------------
+@app.post("/api/stop")
+def api_stop() -> JSONResponse:
+    ctrl.stop()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/upload")
+async def api_upload(file: UploadFile = File(...)) -> JSONResponse:
+    name = Path(file.filename or "").name
+    if Path(name).suffix.lower() not in {".mp4", ".mkv", ".avi", ".mov"}:
+        raise HTTPException(400, "Unsupported file format")
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = UPLOADS_DIR / name
+
+    def _save() -> None:
+        with dest.open("wb") as f:
+            shutil.copyfileobj(file.file, f)
+
+    await asyncio.to_thread(_save)
+    ctrl.set_uploaded_file(dest)
+    return JSONResponse({"filename": dest.name})
+
+
+@app.get("/api/outputs/json")
+def api_json() -> FileResponse:
+    if not ctrl.out_json or not ctrl.out_json.is_file():
+        raise HTTPException(404, "No JSON saved yet")
+    return FileResponse(ctrl.out_json, media_type="application/json", filename=ctrl.out_json.name)
+
+
+@app.get("/api/outputs/video")
+def api_video() -> FileResponse:
+    if not ctrl.out_video or not ctrl.out_video.is_file():
+        raise HTTPException(404, "No annotated MP4 saved yet")
+    return FileResponse(ctrl.out_video, media_type="video/mp4", filename=ctrl.out_video.name)
+
 
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    """Stream the shared pipeline status to the connected client."""
-
-    # Accept the incoming WebSocket connection
-    await websocket.accept()
-
+async def ws_telemetry(ws: WebSocket) -> None:
+    await ws.accept()
     try:
         while True:
-
-            # Read the latest shared pipeline state
-            data = get_status()
-
-            # Send the status as JSON
-            await websocket.send_json(data)
-
-            # Wait before sending the next update
-            await asyncio.sleep(1.0 if MOCK_MODE else 0.05)
-
-    except WebSocketDisconnect:
-        print("WebSocket client disconnected.")
+            await ws.send_json(ctrl.snapshot())
+            await asyncio.sleep(0.066)
+    except (WebSocketDisconnect, Exception):
+        with suppress(Exception):
+            await ws.close()
 
 
-# ---------------------------------------------------------
-# Vehicle visualization
-# ---------------------------------------------------------
-
-def draw_detections(frame, vehicles):
-    """Draw vehicle bounding boxes, labels and lightbar detections."""
-
-    # Avoid modifying the original frame
-    frame = frame.copy()
-
-    for vehicle in vehicles:
-        has_lightbar = (
-            vehicle.get("lightbar_box_2d") is not None
-            and (vehicle.get("lightbar_confidence") or 0.0) > 0.0
-        )
-        if not vehicle["is_emergency"] and not has_lightbar:
+async def _mjpeg(request: Request):
+    last_id = None
+    idle = 0
+    while not await request.is_disconnected():
+        with ctrl.lock:
+            frame, fid, running = ctrl.latest_bgr, ctrl.frame_id, ctrl.running
+        if frame is None:
+            if not running or idle > 400:
+                break
+            idle += 1
+            await asyncio.sleep(0.025)
             continue
-
-        # Unpack vehicle bounding box coordinates
-        x1, y1, x2, y2 = map(int, vehicle["box_2d"])
-
-        # Red for emergency vehicles, yellow-cyan for detected lightbar before confirmation
-        color = (
-            (0, 0, 255)
-            if vehicle["is_emergency"]
-            else (0, 210, 255)
-        )
-
-        # Draw vehicle bounding box
-        cv2.rectangle(
-            frame,
-            (x1, y1),
-            (x2, y2),
-            color,
-            2
-        )
-
-        # Create vehicle label
-        label = (
-            f"ID: {vehicle['track_id']} | "
-            f"{vehicle['class_name']}"
-        )
-
-        # Draw vehicle label
-        cv2.putText(
-            frame,
-            label,
-            (x1, max(20, y1 - 10)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            color,
-            2
-        )
-
-        # Draw the lightbar bounding box if RF-DETR actually detected one
-        if has_lightbar or (vehicle["is_emergency"] and vehicle.get("lightbar_box_2d") is not None and "lightbar_confidence" not in vehicle):
-
-            lx1, ly1, lx2, ly2 = map(int, vehicle["lightbar_box_2d"])
-
-            cv2.rectangle(
-                frame,
-                (lx1, ly1),
-                (lx2, ly2),
-                (255, 0, 0),
-                2
-            )
-
-    return frame
-
-
-# ---------------------------------------------------------
-# MJPEG video streaming
-# ---------------------------------------------------------
-
-def generate_frames(source: str):
-    """Generate an MJPEG stream with annotated vehicle detections."""
-
-    # Determine whether the source is a live RTSP stream
-    is_rtsp = source.startswith("rtsp://")
-
-    cap = cv2.VideoCapture(source)
-
-    try:
-        # Check whether the source was opened successfully
-        if not cap.isOpened():
-            print(f"Unable to open source: {source}")
-            return
-
-        # Read the source frame rate
-        fps = cap.get(cv2.CAP_PROP_FPS)
-
-        if fps <= 0:
-            fps = 30.0
-
-        while True:
-
-            # Read the next frame
-            success, frame = cap.read()
-
-            if not success:
-
-                # Live streams cannot be rewound
-                if is_rtsp:
-                    break
-
-                # Restart local video files
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                success, frame = cap.read()
-
-                if not success:
-                    break
-
-            # Read detections from the shared pipeline state
-            status = latest_status
-            vehicles = status["vehicles"]
-
-            # Draw vehicle and lightbar bounding boxes
-            frame = draw_detections(frame, vehicles)
-
-            # Encode the annotated frame as JPEG
-            success, buffer = cv2.imencode(".jpg", frame)
-
-            if not success:
-                continue
-
-            # Send the frame in MJPEG multipart format
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n"
-                + buffer.tobytes()
-                + b"\r\n"
-            )
-
-            # Local files require playback pacing
-            if not is_rtsp:
-                time.sleep(1 / fps)
-
-    finally:
-        # Release video resources
-        cap.release()
-
-
-async def generate_pipeline_frames():
-    """Stream processed frames received from the AI pipeline."""
-
-    last_frame_id = None
-
-    while True:
-        snapshot = get_latest_snapshot()
-
-        # Wait until the pipeline publishes its first frame
-        if snapshot is None:
-            await asyncio.sleep(0.01)
+        idle = 0
+        if fid == last_id:
+            if not running:
+                break
+            await asyncio.sleep(0.02)
             continue
-
-        frame, status = snapshot
-
-        # Skip missing or already displayed frames
-        if frame is None or status["frame_id"] == last_frame_id:
-            await asyncio.sleep(0.01)
-            continue
-
-        # Draw detections on the received frame
-        annotated_frame = draw_detections(
-            frame,
-            status["vehicles"]
-        )
-
-        # Encode the frame as JPEG
-        success, buffer = cv2.imencode(".jpg", annotated_frame)
-
-        if not success:
-            await asyncio.sleep(0.01)
-            continue
-
-        last_frame_id = status["frame_id"]
-
-        # Send the encoded frame to the browser
-        yield (
-            b"--frame\r\n"
-            b"Content-Type: image/jpeg\r\n\r\n"
-            + buffer.tobytes()
-            + b"\r\n"
-        )
+        jpg = await asyncio.to_thread(_encode_jpg, frame)
+        if jpg:
+            last_id = fid
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+        await asyncio.sleep(0.025)
 
 
 @app.get("/video")
-def video_feed(source: str = "mp4"):
-    """Stream video from the currently selected mode."""
-
-    if MOCK_MODE:
-        sources = {"mp4": MP4_SOURCE, "rtsp": RTSP_SOURCE}
-        if source not in sources:
-            raise HTTPException(status_code=400, detail="Unknown video source")
-        generator = generate_frames(sources[source])
-    else:
-        generator = generate_pipeline_frames()
-
-    return StreamingResponse(
-        generator,
-        media_type="multipart/x-mixed-replace; boundary=frame"
-    )
+def video_feed(request: Request) -> StreamingResponse:
+    return StreamingResponse(_mjpeg(request), media_type="multipart/x-mixed-replace; boundary=frame")
