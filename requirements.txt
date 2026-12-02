@@ -1,0 +1,8 @@
+numpy>=1.26.0
+scipy>=1.11.0
+opencv-python>=4.9.0
+openvino>=2024.4.0
+ultralytics>=8.3.0
+PyYAML>=6.0
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0

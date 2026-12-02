@@ -1,78 +1,56 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import numpy as np
 
-from contracts.schemas import FramePacket
-
-
-class NumpySafeEncoder(json.JSONEncoder):
-    """Security check for Numpy to not return Type Error"""
-    def default(self, obj: Any) -> Any:
-        if isinstance(obj, np.integer):
-            return int(obj)
-        if isinstance(obj, np.floating):
-            return float(obj)
-        if isinstance(obj, np.bool_):
-            return bool(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-        return super().default(obj)
+from src.contracts.schemas import FramePacket
 
 
 class JsonExporter:
-    """
-    
-    """
-    def __init__(self, output_path: str | Path, source_name: str = "unknown") -> None:
-        self.output_path = Path(output_path)
-        self.source_name = source_name
-        self.frames_data: List[Dict[str, Any]] = []
-        self._fps_samples: List[float] = []
-        self._first_emergency_ms: Optional[float] = None
+    """Exports per-frame JSON strictly matching the Edge AI Challenge specification."""
 
-        # check if output exists
-        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, output_path: str | Path, source_name: str = "") -> None:
+        self.path = Path(output_path)
+        self.source = source_name
+        self.frames: List[Dict[str, Any]] = []
+        self._fps: List[float] = []
+        self._em_frames = 0
+        self._ttal_ms: Optional[float] = None
+        self._device = "CPU"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def add_frame(self, packet: FramePacket) -> Dict[str, Any]:
-        """
-        Convert single frame packet to data than can be exported
-        """
-        payload = packet.to_json_payload()
-        self.frames_data.append(payload)
-
-        if packet.fps > 0:
-            self._fps_samples.append(packet.fps)
-
-        # first alarm timestamp
-        if payload["emergency_active"] and self._first_emergency_ms is None:
-            self._first_emergency_ms = packet.timestamp_ms
-
-        return payload
+    def add_frame(self, pkt: FramePacket) -> Dict[str, Any]:
+        spec = pkt.to_spec_dict()
+        rec = {
+            "frame_id": int(pkt.frame_id),
+            "timestamp_ms": round(float(pkt.timestamp_ms), 2),
+            "fps": round(float(pkt.fps), 2),
+            "emergency_active": spec["emergency_active"],
+            "vehicles": spec["vehicles"],
+        }
+        self.frames.append(rec)
+        self._device = pkt.device
+        if pkt.fps > 0:
+            self._fps.append(pkt.fps)
+        if spec["emergency_active"]:
+            self._em_frames += 1
+            if self._ttal_ms is None and pkt.ttal_ms is not None:
+                self._ttal_ms = pkt.ttal_ms
+        return rec
 
     def save(self) -> Path:
-        """
-        Writes summary of whole video on one .json file 
-        Used after the video end or closing the stream
-        """
-        avg_fps = float(np.mean(self._fps_samples)) if self._fps_samples else 0.0
-
-        final_document = {
-            "source": self.source_name,
+        doc = {
+            "source": self.source,
+            "device": self._device,
             "summary": {
-                "total_frames": len(self.frames_data),
-                "average_fps": round(avg_fps, 2),
-                "any_emergency_detected": self._first_emergency_ms is not None,
-                "first_emergency_timestamp_ms": (
-                    round(self._first_emergency_ms, 2)
-                    if self._first_emergency_ms is not None
-                    else None
-                ),
+                "total_frames": len(self.frames),
+                "average_fps": round(float(np.mean(self._fps)), 2) if self._fps else 0.0,
+                "emergency_frames": self._em_frames,
+                "ttal_ms": round(self._ttal_ms, 1) if self._ttal_ms is not None else None,
             },
-            "frames": self.frames_data,
+            "frames": self.frames,
         }
-
-        with open(self.output_path, "w", encoding="utf-8") as f:
-            json.dump(final_document, f, cls=NumpySafeEncoder, indent=2, ensure_ascii=False)
-
-        return self.output_path
+        self.path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        return self.path

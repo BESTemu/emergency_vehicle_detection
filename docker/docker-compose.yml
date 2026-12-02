@@ -1,0 +1,26 @@
+services:
+  edge-ai:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: emergency_edge_container
+    environment:
+      - PYTHONPATH=/workspace:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
+    devices:
+      - /dev/dri:/dev/dri
+      - /dev/accel:/dev/accel
+    group_add:
+      - "${RENDER_GID:-990}"
+      - "${VIDEO_GID:-44}"
+    volumes:
+      - ../src:/workspace/src
+      - ../configs:/workspace/configs
+      - ../models:/workspace/models
+      - ../data:/workspace/data
+      - ../outputs:/workspace/outputs
+      - ../scripts:/workspace/scripts
+      - ../main.py:/workspace/main.py
+      - ../src:/workspace/src
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

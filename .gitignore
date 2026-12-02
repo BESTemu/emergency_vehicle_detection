@@ -1,0 +1,16 @@
+.venv/
+*.pt
+*_openvino_model/
+runs/
+data/raw/
+data/upper_half_coco/
+data/debug_preview/
+
+outputs/
+
+__pycache__/
+*.pyc
+.vscode/
+.ov_cache/
+
+uploads/
