@@ -11,3 +11,4 @@ outputs/
 __pycache__/
 *.pyc
 .vscode/
+.ov_cache/
