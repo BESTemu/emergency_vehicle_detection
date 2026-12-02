@@ -5,12 +5,12 @@ services:
       dockerfile: Dockerfile
     container_name: emergency_edge_container
     environment:
-      - PYTHONPATH=/workspace
+      - PYTHONPATH=/workspace:/opt/intel/dlstreamer/gstreamer/lib/python3/dist-packages:/opt/intel/dlstreamer/python
     devices:
       - /dev/dri:/dev/dri
     group_add:
-      - "990"
-      - "44"
+      - "${RENDER_GID:-990}"
+      - "${VIDEO_GID:-44}"
     volumes:
       - ../src:/workspace/src
       - ../configs:/workspace/configs
@@ -20,5 +20,4 @@ services:
       - ../scripts:/workspace/scripts
     ports:
       - "8000:8000"
-    tty: true
-    stdin_open: true
+    restart: unless-stopped
