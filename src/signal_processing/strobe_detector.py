@@ -51,8 +51,19 @@ def _blue_red_maps(roi: np.ndarray, strict: bool) -> Tuple[np.ndarray, np.ndarra
         b_map = np.where(b_hue & (v >= 190) & (s >= 35) & (b_exc >= 22.0), np.clip((vf - 185.0) / 65.0, 0.0, 1.0) * np.clip((sf - 28.0) / 60.0, 0.0, 1.0) * np.clip((b_exc - 18.0) / 45.0, 0.0, 1.0), 0.0)
 
     r_exc = np.clip(r - np.maximum(g, b), 0.0, 255.0)
-    r_hue = (h <= 8) | (h >= 172)
-    r_map = np.where(r_hue & (v >= 200) & (s >= 130) & (r_exc >= 70.0), np.clip((vf - 190.0) / 60.0, 0.0, 1.0) * np.clip((r_exc - 60.0) / 90.0, 0.0, 1.0), 0.0)
+    if strict:
+        r_hue = (h <= 8) | (h >= 172)
+        r_map = np.where(r_hue & (v >= 200) & (s >= 130) & (r_exc >= 70.0), np.clip((vf - 190.0) / 60.0, 0.0, 1.0) * np.clip((r_exc - 60.0) / 90.0, 0.0, 1.0), 0.0)
+    else:
+        # Inside RF-DETR confirmed lightbar: catches daylight red/white LEDs (e.g. ambulances), rejects amber & dark paint
+        r_hue = (h <= 10) | (h >= 170)
+        r_map = np.where(
+            r_hue & (v >= 195) & (s >= 75) & (r_exc >= 42.0),
+            np.clip((vf - 185.0) / 65.0, 0.0, 1.0)
+            * np.clip((sf - 65.0) / 70.0, 0.0, 1.0)
+            * np.clip((r_exc - 35.0) / 65.0, 0.0, 1.0),
+            0.0,
+        )
 
     # Boost clipped white-hot LED cores only when touching bright blue/red LED pixels
     white = (v >= 235) & (s <= 70)
@@ -60,7 +71,7 @@ def _blue_red_maps(roi: np.ndarray, strict: bool) -> Tuple[np.ndarray, np.ndarra
         bs = (b_map > 0.25) & (b >= 225.0) & (b_exc >= 32.0)
         if int(np.count_nonzero(bs)) >= 2:
             b_map = np.where(white & (cv2.dilate(bs.astype(np.uint8), _DILATE) > 0), np.maximum(b_map, 0.95), b_map)
-        rs = (r_map > 0.25) & (r >= 230.0) & (r_exc >= 90.0)
+        rs = (r_map > 0.25) & (r >= 225.0) & (r_exc >= (90.0 if strict else 55.0))
         if int(np.count_nonzero(rs)) >= 2:
             r_map = np.where(white & (cv2.dilate(rs.astype(np.uint8), _DILATE) > 0), np.maximum(r_map, 0.95), r_map)
 
@@ -170,8 +181,8 @@ class StrobeDetector:
         # 2) Multi-LED chasing lightbar (stays bright blue while different LED modules flash in sequence)
         if float(np.max(b)) >= 0.45 and int(np.count_nonzero(fl >= 0.08)) >= 4 and float(np.mean(fl)) >= 0.045:
             return True
-        # 3) Pure red strobe inside confirmed lightbar (strict so red car roofs cannot trigger)
-        return _is_pulsing(r, min_peak=0.68, min_span=0.42, min_flips=4)
+        # 3) Pure red / red-white strobe inside confirmed lightbar (e.g. ambulances)
+        return _is_pulsing(r, min_peak=0.35, min_span=0.22, min_flips=2)
 
     def process_packet(self, packet: FramePacket) -> None:
         if packet.frame is None:
