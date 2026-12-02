@@ -1,328 +1,225 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Emergency Vehicle Detection</title>
-    <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Emergency Vehicle Detector</title>
+  <link rel="stylesheet" href="/static/style.css?v=4">
 </head>
 <body>
-    <!-- Dashboard header -->
-    <header class="dashboard-header">
-        <h1>Emergency Vehicle Detection</h1>
-        <p>Edge AI | Live monitoring dashboard</p>
-    </header>
+  <header class="topbar">
+    <div class="brand">
+      <span id="dot" class="dot"></span>
+      <span class="name">Emergency Vehicle Detector</span>
+      <span id="runtime" class="meta">IDLE</span>
+    </div>
 
-    <!-- Main pipeline indicators -->
-    <section class="status-grid">
-        <div class="status-card">
-            <h3>Input FPS</h3>
-            <span id="fps">--</span>
+    <div class="controls">
+      <span id="current-file" class="file-field" title="Currently loaded video">no file</span>
+      <input id="upload" type="file" accept=".mp4,.mkv,.avi,.mov" onchange="uploadFile(event)" class="sr-file">
+      <button id="upload-btn" type="button" class="btn" onclick="$('upload').click()">upload</button>
+      <button id="run-btn" type="button" class="btn primary" onclick="startRun()">run</button>
+      <button type="button" class="btn" onclick="stopRun()">stop</button>
+    </div>
+  </header>
+
+  <div id="err" class="err hidden"></div>
+
+  <main class="layout">
+    <section class="stage">
+      <div class="video-box">
+        <img id="stream" class="hidden" alt="">
+        <div id="placeholder" class="placeholder">Upload a video file and press run.</div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi">
+          <span class="k">emergency_active</span>
+          <span id="k-status" class="v">false</span>
         </div>
-        <div class="status-card">
-            <h3>Emergency</h3>
-            <span id="emergency">--</span>
+        <div class="kpi">
+          <span class="k">throughput</span>
+          <span id="k-fps" class="v">0.0 fps</span>
         </div>
-        <div class="status-card">
-            <h3>Detected vehicles</h3>
-            <span id="vehicle-count">--</span>
+        <div class="kpi">
+          <span class="k">ttal</span>
+          <span id="k-ttal" class="v">—</span>
         </div>
-        <div class="status-card">
-            <h3>Emergency vehicles</h3>
-            <span id="emergency-count">--</span>
+        <div class="kpi">
+          <span class="k">emergency frames</span>
+          <span id="k-frames" class="v">0 / 0</span>
         </div>
-        <div class="status-card">
-            <h3>Processed frames</h3>
-            <span id="processed-frames">--</span>
+        <div class="kpi">
+          <span class="k">timestamp</span>
+          <span id="k-ts" class="v">0 ms</span>
         </div>
-        <div class="status-card">
-            <h3>Processing FPS (last 1s)</h3>
-            <span id="processing-fps">--</span>
-        </div>
+      </div>
     </section>
 
-    <!-- Main dashboard layout -->
-    <main class="dashboard-grid">
-        <!-- Left column: video and signal chart -->
-        <div class="dashboard-column">
-            <section class="panel">
-                <h2>Live video</h2>
-                <label for="source">Video source:</label>
-                <select id="source" onchange="changeSource()">
-                    <option value="mp4">MP4 File</option>
-                    <option value="rtsp">RTSP Camera</option>
-                </select>
-                <img id="video-stream" src="/video?source=mp4" alt="Live video stream">
-            </section>
-            <section class="panel">
-                <h2>Lightbar signal history</h2>
-                <canvas id="signal-chart" width="800" height="250"></canvas>
-            </section>
+    <aside class="side">
+      <section class="pane">
+        <div class="pane-head">
+          <span>active emergency vehicles</span>
+          <span id="v-count" class="meta">0</span>
         </div>
-
-        <!-- Right column: vehicle table and diagnostic data -->
-        <div class="dashboard-column">
-            <section class="panel">
-                <h2>Detected vehicles</h2>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Track ID</th>
-                            <th>Class</th>
-                            <th>Confidence</th>
-                            <th>Signal</th>
-                            <th>Emergency</th>
-                        </tr>
-                    </thead>
-                    <tbody id="vehicle-table"></tbody>
-                </table>
-            </section>
-            <section class="panel">
-                <h2>Raw JSON output</h2>
-                <pre id="json-output">Waiting for data...</pre>
-            </section>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>id</th>
+                <th>conf</th>
+                <th>box_2d</th>
+                <th>lightbar</th>
+              </tr>
+            </thead>
+            <tbody id="v-body">
+              <tr><td colspan="4" class="empty">none</td></tr>
+            </tbody>
+          </table>
         </div>
-    </main>
+      </section>
 
-    <script>
-        // Store signal history separately for each tracked vehicle
-        const signalHistory = new Map();
-        let currentMode = "mock";
+      <section class="pane grow">
+        <div class="pane-head">
+          <span>per-frame json (spec)</span>
+          <div class="exports">
+            <a id="dl-json" class="link disabled" href="/api/outputs/json" download>json</a>
+            <a id="dl-mp4" class="link disabled" href="/api/outputs/video" download>mp4</a>
+          </div>
+        </div>
+        <pre id="json-out">{
+  "emergency_active": false,
+  "vehicles": []
+}</pre>
+      </section>
+    </aside>
+  </main>
 
-        // Maximum number of stored samples per vehicle
-        const MAX_SAMPLES = 150;
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let streamAttached = false;
 
-        // Draw signal history for all tracked vehicles
-        function drawSignalChart() {
-            const canvas = document.getElementById("signal-chart");
-            const ctx = canvas.getContext("2d");
-            const width = canvas.width;
-            const height = canvas.height;
+    function attachStream() {
+      const img = $("stream");
+      img.src = "/video?t=" + Date.now();
+      img.classList.remove("hidden");
+      streamAttached = true;
+    }
 
-            // Reserve space for axes and labels
-            const padding = 40;
-            const chartWidth = width - 2 * padding;
-            const chartHeight = height - 2 * padding;
+    function detachStream() {
+      const img = $("stream");
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+      streamAttached = false;
+    }
 
-            // Clear the previous chart
-            ctx.clearRect(0, 0, width, height);
-            const colors = ["blue", "red", "green", "orange"];
+    function showErr(msg) {
+      $("err").textContent = msg || "";
+      $("err").classList.toggle("hidden", !msg);
+    }
 
-            let peakVal = currentMode === "pipeline" ? 255.0 : 1.0;
-            for (const history of signalHistory.values()) {
-                for (const v of history) {
-                    if (v > 1.0) peakVal = 255.0;
-                }
-            }
+    function formatSpecJson(obj) {
+      return JSON.stringify(obj, null, 2).replace(
+        /\[\s+(-?\d+(?:,\s+-?\d+)*)\s+\]/g,
+        (_, inner) => "[" + inner.replace(/\s+/g, " ") + "]"
+      );
+    }
 
-            // Draw horizontal grid lines and Y-axis labels
-            ctx.font = "12px Arial";
-            for (let step = 0; step <= 4; step++) {
-                const frac = step / 4;
-                const y = padding + (1 - frac) * chartHeight;
-                ctx.strokeStyle = "#dddddd";
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(padding, y);
-                ctx.lineTo(width - padding, y);
-                ctx.stroke();
-                ctx.fillStyle = "black";
-                const labelVal = frac * peakVal;
-                ctx.fillText(
-                    peakVal > 1.0 ? Math.round(labelVal).toString() : labelVal.toFixed(2),
-                    5,
-                    y + 4
-                );
-            }
+    async function uploadFile(ev) {
+      const file = ev.target.files[0];
+      if (!file) return;
+      showErr("");
+      const btn = $("upload-btn");
+      btn.textContent = "uploading...";
+      btn.disabled = true;
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch("/api/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) return showErr(data.detail || "Upload failed");
+        $("current-file").textContent = data.filename;
+      } catch (e) {
+        showErr("Upload failed: " + e.message);
+      } finally {
+        ev.target.value = "";
+        btn.textContent = "upload";
+        btn.disabled = false;
+      }
+    }
 
-            // Draw the chart axes
-            ctx.strokeStyle = "black";
-            ctx.beginPath();
-            ctx.moveTo(padding, padding);
-            ctx.lineTo(padding, height - padding);
-            ctx.lineTo(width - padding, height - padding);
-            ctx.stroke();
-            ctx.fillText("Sample index", width / 2 - 35, height - 10);
+    async function startRun() {
+      showErr("");
+      const btn = $("run-btn");
+      btn.textContent = "starting...";
+      btn.disabled = true;
+      detachStream();
+      try {
+        const res = await fetch("/api/start", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) return showErr(data.detail || "Failed to start");
+        attachStream();
+      } catch (e) {
+        showErr("Start failed: " + e.message);
+      } finally {
+        btn.textContent = "run";
+        btn.disabled = false;
+      }
+    }
 
-            // Use a common horizontal scale for all vehicles
-            const maxLength = Math.max(
-                2,
-                ...Array.from(signalHistory.values(), h => h.length)
-            );
-            let legendX = padding;
+    async function stopRun() {
+      detachStream();
+      await fetch("/api/stop", { method: "POST" });
+    }
 
-            // Draw each vehicle's signal history
-            for (const [id, history] of signalHistory) {
-                const color = colors[id % colors.length];
+    function render(s) {
+      if (s.error) showErr(s.error);
+      if (s.running && !streamAttached) attachStream();
+      if (!s.running && streamAttached && s.total_frames === 0) detachStream();
+      $("placeholder").classList.toggle("hidden", s.running || s.total_frames > 0);
 
-                // Draw the vehicle legend
-                ctx.fillStyle = color;
-                ctx.fillText(`Track #${id}`, legendX, 20);
-                legendX += 100;
+      $("current-file").textContent = s.filename || "no file";
+      $("current-file").classList.toggle("empty-file", !s.filename);
 
-                if (history.length < 2) {
-                    continue;
-                }
+      const dot = $("dot");
+      dot.className = "dot" + (s.emergency_active ? " alarm" : s.running ? " live" : "");
+      $("runtime").textContent = s.running ? `LIVE · ${s.device} · DL Streamer` : `IDLE · ${s.device}`;
 
-                ctx.beginPath();
-                ctx.strokeStyle = color;
-                ctx.lineWidth = 2;
+      const st = $("k-status");
+      st.textContent = s.emergency_active ? "true" : "false";
+      st.className = "v" + (s.emergency_active ? " alarm-txt" : "");
 
-                for (let i = 0; i < history.length; i++) {
-                    const x = padding + (i / (maxLength - 1)) * chartWidth;
-                    const normVal = Math.max(0, Math.min(1, history[i] / peakVal));
-                    const y = padding + (1 - normVal) * chartHeight;
-                    if (i === 0) {
-                        ctx.moveTo(x, y);
-                    } else {
-                        ctx.lineTo(x, y);
-                    }
-                }
-                ctx.stroke();
-            }
-        }
+      $("k-fps").textContent = `${Number(s.fps || 0).toFixed(1)} fps (avg ${Number(s.avg_fps || 0).toFixed(1)})`;
+      $("k-ttal").textContent = s.ttal_ms != null ? `${Math.round(s.ttal_ms)} ms` : "—";
+      const pct = s.total_frames > 0 ? ((100 * s.emergency_frames) / s.total_frames).toFixed(1) : "0.0";
+      $("k-frames").textContent = `${s.emergency_frames} / ${s.total_frames} (${pct}%)`;
+      $("k-ts").textContent = `${Math.round(s.timestamp_ms || 0)} ms`;
 
-        // Store the latest signal values for each vehicle
-        function updateSignalHistory(vehicles) {
-            for (const vehicle of vehicles) {
-                const id = vehicle.track_id;
+      const rows = s.active_vehicles || [];
+      $("v-count").textContent = rows.length;
+      const tb = $("v-body");
+      tb.innerHTML = rows.length
+        ? rows.map((v) => `<tr>
+            <td>#${v.track_id ?? "-"}</td>
+            <td>${v.confidence.toFixed(2)}</td>
+            <td>[${v.box_2d.join(",")}]</td>
+            <td>${v.lightbar_box_2d ? "[" + v.lightbar_box_2d.join(",") + "]" : "—"}</td>
+          </tr>`).join("")
+        : '<tr><td colspan="4" class="empty">none</td></tr>';
 
-                // Skip vehicles without an assigned tracking ID
-                if (id == null) {
-                    continue;
-                }
+      $("json-out").textContent = formatSpecJson(s.spec_output);
+      $("dl-json").classList.toggle("disabled", !s.has_json);
+      $("dl-mp4").classList.toggle("disabled", !s.has_video);
+    }
 
-                // Create a history for newly detected vehicles
-                if (!signalHistory.has(id)) {
-                    signalHistory.set(id, []);
-                }
-                const history = signalHistory.get(id);
+    function connect() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onmessage = (e) => render(JSON.parse(e.data));
+      ws.onclose = () => setTimeout(connect, 1000);
+    }
 
-                // Add the newest signal sample
-                history.push(vehicle.signal_value);
-
-                // Remove the oldest sample when the limit is reached
-                if (history.length > MAX_SAMPLES) {
-                    history.shift();
-                }
-            }
-        }
-
-        // Switch between MP4 and RTSP video sources
-        function changeSource() {
-            const source = document.getElementById("source").value;
-            const video = document.getElementById("video-stream");
-            video.src = `/video?source=${source}`;
-        }
-
-        // Rebuild the table using the latest vehicle data
-        function updateVehicleTable(vehicles) {
-            const table = document.getElementById("vehicle-table");
-
-            // Remove rows from the previous update
-            table.replaceChildren();
-
-            // Create one row for each detected vehicle
-            for (const vehicle of vehicles) {
-                const row = table.insertRow();
-                row.insertCell().textContent = vehicle.track_id;
-                row.insertCell().textContent = vehicle.class_name;
-                row.insertCell().textContent =
-                    (vehicle.confidence * 100).toFixed(1) + "%";
-                row.insertCell().textContent = vehicle.signal_value.toFixed(2);
-                row.insertCell().textContent = vehicle.is_emergency ? "YES" : "NO";
-            }
-        }
-
-        // Establish a persistent WebSocket connection
-        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
-        let lastFrameId = null;
-
-        // Handle a successful connection
-        socket.onopen = function () {
-            console.log("WebSocket connected");
-        };
-
-        // Handle incoming pipeline data
-        socket.onmessage = function (event) {
-            // Parse the incoming JSON message
-            const data = JSON.parse(event.data);
-            currentMode = data.mode ?? currentMode;
-
-            // Update pipeline FPS
-            document.getElementById("fps").textContent = data.fps;
-            document.getElementById("emergency-count").textContent = data.emergency_vehicle_count;
-            document.getElementById("processed-frames").textContent = data.processed_frames ?? "N/A";
-            document.getElementById("processing-fps").textContent = data.processing_fps ?? "N/A";
-            document.getElementById("source").disabled = data.mode === "pipeline";
-
-            // Update the global emergency status
-            const emergencyElement = document.getElementById("emergency");
-
-            emergencyElement.textContent =
-                data.emergency_active ? "YES" : "NO";
-
-            // Change the indicator color based on the emergency status
-            emergencyElement.classList.toggle(
-                "emergency-active",
-                data.emergency_active
-            );
-
-            emergencyElement.classList.toggle(
-                "emergency-inactive",
-                !data.emergency_active
-            );
-
-            // Display the number of detected vehicles
-            document.getElementById("vehicle-count").textContent = data.vehicles.length;
-
-            // Display the complete JSON payload
-            document.getElementById("json-output").textContent = JSON.stringify(data, null, 2);
-
-            // Update the detected vehicles table
-            updateVehicleTable(data.vehicles);
-
-            // Store the latest signal samples
-            if (data.frame_id !== lastFrameId) {
-                updateSignalHistory(data.vehicles);
-                lastFrameId = data.frame_id;
-            }
-
-            // Redraw the signal chart
-            drawSignalChart();
-        };
-
-        // Reset dashboard values when the connection is closed
-        socket.onclose = function () {
-            console.log("WebSocket disconnected");
-
-            // Reset pipeline status
-            document.getElementById("fps").textContent = "--";
-            document.getElementById("emergency").textContent = "--";
-            document.getElementById("vehicle-count").textContent = "--";
-            document.getElementById("emergency-count").textContent = "--";
-            document.getElementById("processed-frames").textContent = "--";
-            document.getElementById("processing-fps").textContent = "--";
-            lastFrameId = null;
-
-            // Reset JSON output
-            document.getElementById("json-output").textContent = "Connection lost.";
-
-            // Remove outdated vehicle information
-            updateVehicleTable([]);
-
-            // Clear the stored signal history
-            signalHistory.clear();
-
-            // Clear the signal chart
-            drawSignalChart();
-
-            document.getElementById("emergency").classList.remove(
-                "emergency-active",
-                "emergency-inactive"
-            );
-        };
-    </script>
+    connect();
+  </script>
 </body>
 </html>
